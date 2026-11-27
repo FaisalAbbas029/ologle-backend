@@ -189,6 +189,11 @@ export const INTEREST_SYNONYMS: Record<string, string> = {
   'backpacking': 'Travel',
   'philosophy': 'Philosophy',
   'history': 'History',
+  'technology': 'Technology',
+  'tech': 'Technology',
+  'ideas': 'Ideas',
+  'networking': 'Networking',
+  'career': 'Networking',
 };
 
 // Broad topic categorizations
@@ -197,8 +202,11 @@ export const INTEREST_TOPIC_MAP: Record<string, string> = {
   'Programming': 'Technology',
   'Web Development': 'Technology',
   'Data Science': 'Technology',
+  'Technology': 'Technology',
   'Startups': 'Business & Innovation',
   'Business': 'Business & Innovation',
+  'Ideas': 'Business & Innovation',
+  'Networking': 'Business & Innovation',
   'Mathematics': 'STEM',
   'Science': 'STEM',
   'Philosophy': 'Humanities',

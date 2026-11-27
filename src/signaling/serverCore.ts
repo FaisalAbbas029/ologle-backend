@@ -131,7 +131,7 @@ export type ClientMessage =
   | { type: 'REGISTER_SESSION'; visitorId?: string; blockedStrangers?: string[]; profession?: string; interests?: string[] }
   | { type: 'START_MATCHING'; visitorId?: string; blockedStrangers?: string[]; profession: string; strictProfessionFilter?: boolean; interests: string[]; country?: string; mode?: string; sessionMode?: string }
   | { type: 'CANCEL_MATCHING' }
-  | { type: 'NEXT_PERSON' }
+  | { type: 'NEXT_PERSON'; visitorId?: string; blockedStrangers?: string[]; profession?: string; strictProfessionFilter?: boolean; interests?: string[]; country?: string; mode?: string; sessionMode?: string }
   | { type: 'END_CONVERSATION' }
   | { type: 'SEND_1ON1_MESSAGE'; text: string }
   | { type: 'JOIN_COMMUNITY'; communityId: string }
@@ -466,7 +466,10 @@ export class OlogleEngine {
   }
 
   private getQueueMode(mode?: string): string {
-    return (mode || 'video').trim().toLowerCase();
+    const raw = (mode || 'video').trim().toLowerCase();
+    if (raw === 'voice' || raw === 'audio') return 'voice';
+    if (raw === 'messaging' || raw === 'text') return 'messaging';
+    return 'video';
   }
 
   private startDistributedQueueSync(): void {
@@ -857,6 +860,9 @@ export class OlogleEngine {
           return;
         }
         if (parsed.type === 'MATCH_FOUND') {
+          if (activeSession.currentMode !== 'matching') {
+            return;
+          }
           activeSession.currentMode = '1on1';
           activeSession.pairedSessionId = parsed.partnerSessionId || null;
           activeSession.currentRoomId = parsed.roomId || null;
@@ -1116,6 +1122,27 @@ export class OlogleEngine {
         break;
 
       case 'NEXT_PERSON':
+        if (msg.visitorId) session.visitorId = msg.visitorId;
+        if (msg.blockedStrangers && Array.isArray(msg.blockedStrangers)) {
+          for (const bid of msg.blockedStrangers) {
+            if (bid && typeof bid === 'string') session.blockedVisitorIds.add(bid);
+          }
+        }
+        if (msg.profession) {
+          const val = validateProfession(msg.profession);
+          if (val.isValid) {
+            session.profession = msg.profession.trim();
+          }
+        }
+        if (msg.interests && Array.isArray(msg.interests) && msg.interests.length > 0) {
+          session.interests = msg.interests;
+        }
+        if (msg.country) {
+          session.country = msg.country;
+        }
+        if (msg.sessionMode || msg.mode) {
+          session.sessionMode = this.getQueueMode(msg.sessionMode || msg.mode);
+        }
         this.handleNextPerson(session);
         break;
 
@@ -1402,6 +1429,10 @@ export class OlogleEngine {
         },
         60
       );
+      if (session.currentMode !== 'matching') {
+        await this.stateManager.removeQueueTicket(session.sessionId, queueMode);
+        return;
+      }
       this.syncSessionToRedis(session, 120);
       console.log(
         `[OLOGLE Matchmaker] Queued in Redis session=${session.sessionId.slice(0, 10)} mode=${queueMode}`
@@ -1454,6 +1485,8 @@ export class OlogleEngine {
 
       if (candidates.length === 0) return false;
 
+      const selfTicketInRedis = tickets.some((t) => t && t.sessionId === session.sessionId);
+
       // Score and sort all eligible candidates descending so we can skip stale ghost tickets cleanly
       const scoredCandidates = candidates
         .filter((candidate) => {
@@ -1498,23 +1531,52 @@ export class OlogleEngine {
         })
         .sort((a, b) => b.scoreResult.score - a.scoreResult.score);
 
+      if (scoredCandidates.length === 0) return false;
+
+      // Prevent simultaneous cross-instance mutual-claim split-brain:
+      // If our own ticket is already advertised in Redis, atomically claim our own ticket first.
+      // If another instance already claimed us, abort so that instance completes the single authoritative pair.
+      if (selfTicketInRedis) {
+        const selfClaimed = await this.stateManager.claimQueueTicket(session.sessionId, mode);
+        if (!selfClaimed) {
+          return false;
+        }
+      }
+
       for (const { candidate, candidateQueued, scoreResult } of scoredCandidates) {
         if (session.currentMode !== 'matching') return false;
 
         const claimed = await this.stateManager.claimQueueTicket(candidate.sessionId, mode);
         if (!claimed) continue;
 
-        // Also remove our own ticket from Redis so no third instance claims us simultaneously
-        await this.stateManager.removeQueueTicket(session.sessionId, mode);
-
         const paired = await this.pairSessionsAsync(session, candidateQueued, scoreResult);
         if (paired) {
           return true;
         }
 
-        // Candidate was a stale ghost ticket (0 active Redis subscribers): re-register self and keep checking
+        // Candidate was a stale ghost ticket (0 active Redis subscribers): keep checking remaining candidates
         console.warn(
           `[OLOGLE Matchmaker] Skipped stale ghost ticket candidate=${candidate.sessionId.slice(0, 10)} (0 active subscribers)`
+        );
+      }
+
+      // If we claimed our own ticket above but couldn't pair with any candidate, restore our ticket in Redis
+      if (selfTicketInRedis && session.currentMode === 'matching') {
+        await this.stateManager.registerQueueTicket(
+          {
+            sessionId: session.sessionId,
+            visitorId: session.visitorId,
+            ipAddress: session.ipAddress,
+            profession: session.profession,
+            strictProfessionFilter: session.strictProfessionFilter,
+            interests: session.interests,
+            country: session.country || 'GLOBAL',
+            sessionMode: mode,
+            timestamp: Date.now(),
+            blockedSessionIds: Array.from(session.blockedSessionIds),
+            blockedVisitorIds: Array.from(session.blockedVisitorIds),
+          },
+          60
         );
       }
     } catch (err: any) {
@@ -1767,8 +1829,15 @@ export class OlogleEngine {
     session.currentRoomId = null;
     session.isRecovering = false;
 
-    // Put straight back into matching queue
-    this.startMatching(session, session.profession, session.interests, session.country);
+    // Put straight back into matching queue preserving active sessionMode and strictProfessionFilter
+    this.startMatching(
+      session,
+      session.profession,
+      session.interests,
+      session.country,
+      session.sessionMode,
+      session.strictProfessionFilter
+    );
   }
 
   private handleEndConversation(session: EphemeralSession): void {
@@ -2002,7 +2071,7 @@ export class OlogleEngine {
     if (
       !signal ||
       typeof signal !== 'object' ||
-      !['offer', 'answer', 'candidate'].includes(signal.type) ||
+      !['offer', 'answer', 'candidate', 'peer_ready'].includes(signal.type) ||
       JSON.stringify(signal).length > 128_000
     ) {
       return;

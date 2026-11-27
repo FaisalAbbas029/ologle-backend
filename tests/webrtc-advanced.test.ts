@@ -197,4 +197,94 @@ describe('WebRTC Advanced Signaling, Trickle ICE & Glare Prevention', () => {
     expect(config.iceServers[1].username).toBeDefined();
     expect(config.iceServers[1].credential).toBeDefined();
   });
+
+  it('relays peer_ready signal and isolates video, voice, and messaging queues including on NEXT_PERSON', () => {
+    const engine = new OlogleEngine();
+    const sentVideoA: any[] = [];
+    const sentVideoB: any[] = [];
+    const sentTextC: any[] = [];
+
+    const makeSock = (bucket: any[]) => ({
+      readyState: 1,
+      send: (str: string) => bucket.push(JSON.parse(str)),
+      close: () => {},
+      removeAllListeners: () => {},
+    });
+
+    const sVideoA = engine.registerSession(makeSock(sentVideoA) as any, undefined, '10.0.0.10', 'vis-va');
+    const sTextC = engine.registerSession(makeSock(sentTextC) as any, undefined, '10.0.0.12', 'vis-tc');
+
+    // Text user starts matching first
+    engine.processMessage(
+      sTextC.sessionId,
+      JSON.stringify({
+        type: 'START_MATCHING',
+        profession: 'Software Engineer',
+        interests: ['Technology', 'Ideas', 'Networking'],
+        sessionMode: 'messaging',
+      })
+    );
+
+    // Video user starts matching - must NOT match with messaging user
+    engine.processMessage(
+      sVideoA.sessionId,
+      JSON.stringify({
+        type: 'START_MATCHING',
+        profession: 'Software Engineer',
+        interests: ['Technology', 'Ideas', 'Networking'],
+        sessionMode: 'video',
+      })
+    );
+
+    expect(sentVideoA.find((m) => m.type === 'MATCH_FOUND')).toBeUndefined();
+    expect(sentTextC.find((m) => m.type === 'MATCH_FOUND')).toBeUndefined();
+
+    // Second video user joins and matches with sVideoA
+    const sVideoB = engine.registerSession(makeSock(sentVideoB) as any, undefined, '10.0.0.11', 'vis-vb');
+    engine.processMessage(
+      sVideoB.sessionId,
+      JSON.stringify({
+        type: 'START_MATCHING',
+        profession: 'Software Engineer',
+        interests: ['Technology', 'Ideas', 'Networking'],
+        sessionMode: 'video',
+      })
+    );
+
+    const matchA = sentVideoA.find((m) => m.type === 'MATCH_FOUND');
+    const matchB = sentVideoB.find((m) => m.type === 'MATCH_FOUND');
+    expect(matchA).toBeDefined();
+    expect(matchB).toBeDefined();
+    expect(matchA.roomId).toBe(matchB.roomId);
+
+    // Responder sends peer_ready signal
+    const responder = matchA.isInitiator ? sVideoB : sVideoA;
+    const initiatorSent = matchA.isInitiator ? sentVideoA : sentVideoB;
+    engine.processMessage(
+      responder.sessionId,
+      JSON.stringify({
+        type: 'WEBRTC_SIGNAL',
+        roomId: matchA.roomId,
+        signal: { type: 'peer_ready' },
+      })
+    );
+    expect(
+      initiatorSent.some((m) => m.type === 'WEBRTC_SIGNAL' && m.signal?.type === 'peer_ready')
+    ).toBe(true);
+
+    // Test NEXT_PERSON with explicit payload criteria
+    sentVideoA.length = 0;
+    engine.processMessage(
+      sVideoA.sessionId,
+      JSON.stringify({
+        type: 'NEXT_PERSON',
+        profession: 'Product Designer',
+        interests: ['Design', 'Ideas', 'Networking'],
+        sessionMode: 'video',
+      })
+    );
+    expect(sentVideoA.some((m) => m.type === 'MATCHING_STARTED')).toBe(true);
+    expect(sVideoA.profession).toBe('Product Designer');
+    expect(sVideoA.sessionMode).toBe('video');
+  });
 });
