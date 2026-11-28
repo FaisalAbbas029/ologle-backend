@@ -208,7 +208,7 @@ export function createOlogleApp(): Express {
   // ICE Servers & Credentials
   app.get('/api/ice-servers', (_req, res) => {
     try {
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', 'no-store');
       res.json(createIceServerConfig());
     } catch (error: any) {
       console.error('ICE server configuration error:', error);

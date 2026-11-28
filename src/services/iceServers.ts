@@ -26,6 +26,9 @@ function expandTurnTransports(rawUrls: string[]): string[] {
     if (!trimmed) continue;
     if (trimmed.includes('?transport=')) {
       result.push(trimmed);
+    } else if (/^turns:/i.test(trimmed)) {
+      const separator = trimmed.includes('?') ? '&' : '?';
+      result.push(`${trimmed}${separator}transport=tcp`);
     } else {
       // Add both UDP and TCP transports for maximum NAT traversal
       const separator = trimmed.includes('?') ? '&' : '?';
@@ -47,10 +50,9 @@ export function createIceServerConfig(
 
   const sharedSecret = (
     env.TURN_SHARED_SECRET ||
-    env.METERED_SECRET_KEY ||
-    env.METERED_API_KEY ||
     env.COTURN_SHARED_SECRET ||
-    env.TURN_SECRET
+    env.TURN_SECRET ||
+    env.METERED_SECRET_KEY
   )?.trim();
 
   const staticUsername = (env.TURN_USERNAME || env.TURN_USER)?.trim();
@@ -77,7 +79,24 @@ export function createIceServerConfig(
 
   const expandedUrls = expandTurnTransports(rawTurnUrls);
 
-  // Strategy 1: Ephemeral HMAC-SHA1 credentials via shared secret (REST API spec)
+  // Strategy 1: Static username and password/credential (e.g. Metered.ca Global TURN)
+  // Prioritized so managed TURN credentials (TURN_USERNAME + TURN_CREDENTIAL) are never
+  // overridden if a REST API key is also present in the environment.
+  if (staticUsername && staticCredential) {
+    if (rawTurnUrls.length === 0) {
+      throw new Error('TURN_URLS must be configured when TURN_USERNAME/TURN_CREDENTIAL are set.');
+    }
+    return {
+      iceServers: [
+        { urls: STUN_URLS },
+        { urls: expandedUrls, username: staticUsername, credential: staticCredential },
+      ],
+      relayAvailable: true,
+      expiresAt: null,
+    };
+  }
+
+  // Strategy 2: Ephemeral HMAC-SHA1 credentials via shared secret (Coturn REST API spec)
   if (sharedSecret) {
     const ttlSeconds = Number(env.TURN_CREDENTIAL_TTL_SECONDS || 600);
     const validTtl = Number.isInteger(ttlSeconds) && ttlSeconds >= 60 && ttlSeconds <= 86400 ? ttlSeconds : 600;
@@ -92,18 +111,6 @@ export function createIceServerConfig(
       ],
       relayAvailable: true,
       expiresAt,
-    };
-  }
-
-  // Strategy 2: Static username and password/credential
-  if (staticUsername && staticCredential) {
-    return {
-      iceServers: [
-        { urls: STUN_URLS },
-        { urls: expandedUrls, username: staticUsername, credential: staticCredential },
-      ],
-      relayAvailable: true,
-      expiresAt: null,
     };
   }
 

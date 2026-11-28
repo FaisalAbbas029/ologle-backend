@@ -81,6 +81,7 @@ export interface EphemeralSession {
   skipTimestamps: number[];
   messageTimestamps: number[];
   incomingFrameTimestamps?: number[];
+  incomingSignalTimestamps?: number[];
   floodWarningCount?: number;
   isRecovering?: boolean;
   partnerProfession?: string;
@@ -812,35 +813,6 @@ export class OlogleEngine {
       this.syncSessionToRedis(session, 120);
     }
 
-    (ws as any).isAlive = true;
-    this.send(ws, { type: 'SESSION_REGISTERED', sessionId });
-
-    if (wasRecoveringLocal1on1 && session.currentRoomId && session.pairedSessionId) {
-      this.send(ws, {
-        type: 'SESSION_RESTORED',
-        roomId: session.currentRoomId,
-        sharedInterests: session.sharedInterests || [],
-        sharedTopics: session.sharedTopics || [],
-        score: session.matchScore ?? 100,
-        partnerProfession: session.partnerProfession,
-        partnerCountry: session.partnerCountry || 'GLOBAL',
-        partnerVisitorId: session.partnerVisitorId,
-        scoreBreakdown: session.scoreBreakdown,
-        isInitiator: session.isInitiator,
-      });
-      this.sendToPartner(session.pairedSessionId, {
-        type: 'PARTNER_RECONNECTED',
-        roomId: session.currentRoomId,
-      });
-    } else if (session.endedWhileOfflineReason) {
-      this.send(ws, {
-        type: 'PARTNER_LEFT',
-        reason: session.endedWhileOfflineReason,
-      });
-      session.endedWhileOfflineReason = null;
-      this.syncSessionToRedis(session, 120);
-    }
-
     const activeSession = session;
     this.stateManager.subscribeToSession(sessionId, (rawMsg) => {
       let outboundMsg = rawMsg;
@@ -903,6 +875,36 @@ export class OlogleEngine {
         activeSession.ws.send(outboundMsg);
       }
     });
+
+    (ws as any).isAlive = true;
+    this.send(ws, { type: 'SESSION_REGISTERED', sessionId });
+
+    if (wasRecoveringLocal1on1 && session.currentRoomId && session.pairedSessionId) {
+      this.send(ws, {
+        type: 'SESSION_RESTORED',
+        roomId: session.currentRoomId,
+        sharedInterests: session.sharedInterests || [],
+        sharedTopics: session.sharedTopics || [],
+        score: session.matchScore ?? 100,
+        partnerProfession: session.partnerProfession,
+        partnerCountry: session.partnerCountry || 'GLOBAL',
+        partnerVisitorId: session.partnerVisitorId,
+        scoreBreakdown: session.scoreBreakdown,
+        isInitiator: session.isInitiator,
+      });
+      this.sendToPartner(session.pairedSessionId, {
+        type: 'PARTNER_RECONNECTED',
+        roomId: session.currentRoomId,
+      });
+    } else if (session.endedWhileOfflineReason) {
+      this.send(ws, {
+        type: 'PARTNER_LEFT',
+        reason: session.endedWhileOfflineReason,
+      });
+      session.endedWhileOfflineReason = null;
+      this.syncSessionToRedis(session, 120);
+    }
+
     return session;
   }
 
@@ -1050,26 +1052,39 @@ export class OlogleEngine {
       return;
     }
 
-    // Per-socket sliding-window rate limit: max 25 frames per 5 seconds
+    // Per-socket sliding-window rate limit:
+    // - Non-signaling frames (chat/typing/actions): max 25 frames per 5 seconds
+    // - WebRTC signaling frames (SDP & trickle ICE across multi-interface/multi-STUN/TURN devices): max 150 frames per 5 seconds
     const FRAME_RATE_WINDOW_MS = 5000;
-    const MAX_FRAMES_IN_WINDOW = 25;
-    session.incomingFrameTimestamps = (session.incomingFrameTimestamps || []).filter(
-      (t) => now - t < FRAME_RATE_WINDOW_MS
-    );
-    session.incomingFrameTimestamps.push(now);
-
-    if (session.incomingFrameTimestamps.length > MAX_FRAMES_IN_WINDOW) {
-      session.floodWarningCount = (session.floodWarningCount || 0) + 1;
-      if (session.floodWarningCount >= 3) {
-        // Flood threshold exceeded: close socket immediately with 1008 Policy Violation
-        session.ws.close(1008, 'Policy Violation');
+    if (msg.type === 'WEBRTC_SIGNAL') {
+      const MAX_SIGNAL_FRAMES_IN_WINDOW = 150;
+      session.incomingSignalTimestamps = (session.incomingSignalTimestamps || []).filter(
+        (t) => now - t < FRAME_RATE_WINDOW_MS
+      );
+      session.incomingSignalTimestamps.push(now);
+      if (session.incomingSignalTimestamps.length > MAX_SIGNAL_FRAMES_IN_WINDOW) {
         return;
       }
-      this.send(session.ws, {
-        type: 'WARNING',
-        message: 'Slow down. Message rate too high.',
-      } as any);
-      return;
+    } else {
+      const MAX_FRAMES_IN_WINDOW = 25;
+      session.incomingFrameTimestamps = (session.incomingFrameTimestamps || []).filter(
+        (t) => now - t < FRAME_RATE_WINDOW_MS
+      );
+      session.incomingFrameTimestamps.push(now);
+
+      if (session.incomingFrameTimestamps.length > MAX_FRAMES_IN_WINDOW) {
+        session.floodWarningCount = (session.floodWarningCount || 0) + 1;
+        if (session.floodWarningCount >= 3) {
+          // Flood threshold exceeded: close socket immediately with 1008 Policy Violation
+          session.ws.close(1008, 'Policy Violation');
+          return;
+        }
+        this.send(session.ws, {
+          type: 'WARNING',
+          message: 'Slow down. Message rate too high.',
+        } as any);
+        return;
+      }
     }
 
     // Check active restrictions
@@ -1680,19 +1695,12 @@ export class OlogleEngine {
       isInitiator: false,
     };
 
-    // For cross-instance matches, verify remote delivery BEFORE finalizing sessionA's state
-    if (isRemoteB) {
-      const delivered = await this.stateManager.publishToSession(
-        candidateB.sessionId,
-        JSON.stringify({
-          ...payloadB,
-          partnerSessionId: sessionA.sessionId,
-        })
-      );
-      if (!delivered) {
-        return false;
-      }
-    }
+    // Pre-assign sessionA's 1on1 state BEFORE publishing MATCH_FOUND to remote candidateB over Redis.
+    // This eliminates the cross-instance race condition where candidateB receives MATCH_FOUND and
+    // sends back WEBRTC_SIGNAL (peer_ready) before publishToSession resolves on sessionA's instance.
+    const prevModeA = sessionA.currentMode;
+    const prevPairedA = sessionA.pairedSessionId;
+    const prevRoomA = sessionA.currentRoomId;
 
     sessionA.currentMode = '1on1';
     sessionA.pairedSessionId = candidateB.sessionId;
@@ -1707,6 +1715,24 @@ export class OlogleEngine {
     sessionA.isInitiator = true;
     sessionA.isRecovering = false;
     sessionA.endedWhileOfflineReason = null;
+
+    if (isRemoteB) {
+      const delivered = await this.stateManager.publishToSession(
+        candidateB.sessionId,
+        JSON.stringify({
+          ...payloadB,
+          partnerSessionId: sessionA.sessionId,
+        })
+      );
+      if (!delivered) {
+        // Roll back sessionA state if remote candidate had 0 active subscribers (stale ghost ticket)
+        sessionA.currentMode = prevModeA;
+        sessionA.pairedSessionId = prevPairedA;
+        sessionA.currentRoomId = prevRoomA;
+        return false;
+      }
+    }
+
     this.matchQueue.remove(sessionA.sessionId);
     this.syncSessionToRedis(sessionA, 120);
 

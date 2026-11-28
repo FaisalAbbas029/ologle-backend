@@ -47,10 +47,10 @@ describe('OLOGLE Backend Full Integration & E2E Signaling', () => {
     expect(typeof json.queuedUsers).toBe('number');
   });
 
-  it('GET /api/ice-servers returns STUN configuration with caching headers', async () => {
+  it('GET /api/ice-servers returns STUN configuration with no-store cache header', async () => {
     const res = await fetch(`${httpUrl}/api/ice-servers`);
     expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toContain('max-age=300');
+    expect(res.headers.get('cache-control')).toContain('no-store');
     const json = await res.json();
     expect(Array.isArray(json.iceServers)).toBe(true);
     expect(json.iceServers[0].urls).toContain('stun:stun.l.google.com:19302');

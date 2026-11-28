@@ -42,4 +42,40 @@ describe('ICE server configuration', () => {
       TURN_SHARED_SECRET: 'secret',
     })).toThrow('TURN_URLS must contain only valid turn: or turns: URLs.');
   });
+
+  it('supports Metered.ca Global TURN static credentials with full UDP, TCP, and TLS (turns:443) transport expansion', () => {
+    const config = createIceServerConfig({
+      TURN_URLS: 'turn:global.relay.metered.ca:80,turn:global.relay.metered.ca:443,turns:global.relay.metered.ca:443',
+      TURN_USERNAME: 'metered-turn-user',
+      TURN_CREDENTIAL: 'metered-turn-credential',
+    });
+
+    expect(config.relayAvailable).toBe(true);
+    expect(config.expiresAt).toBeNull();
+    expect(config.iceServers[1]).toEqual({
+      urls: [
+        'turn:global.relay.metered.ca:80?transport=udp',
+        'turn:global.relay.metered.ca:80?transport=tcp',
+        'turn:global.relay.metered.ca:443?transport=udp',
+        'turn:global.relay.metered.ca:443?transport=tcp',
+        'turns:global.relay.metered.ca:443?transport=tcp',
+      ],
+      username: 'metered-turn-user',
+      credential: 'metered-turn-credential',
+    });
+  });
+
+  it('prioritizes TURN_USERNAME and TURN_CREDENTIAL over TURN_SHARED_SECRET when both are present', () => {
+    const config = createIceServerConfig({
+      TURN_URLS: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443',
+      TURN_USERNAME: 'explicit-static-user',
+      TURN_CREDENTIAL: 'explicit-static-pass',
+      TURN_SHARED_SECRET: 'leftover-shared-secret',
+    });
+
+    expect(config.relayAvailable).toBe(true);
+    expect(config.expiresAt).toBeNull();
+    expect(config.iceServers[1].username).toBe('explicit-static-user');
+    expect(config.iceServers[1].credential).toBe('explicit-static-pass');
+  });
 });

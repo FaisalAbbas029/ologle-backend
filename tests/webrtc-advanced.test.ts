@@ -287,4 +287,83 @@ describe('WebRTC Advanced Signaling, Trickle ICE & Glare Prevention', () => {
     expect(sVideoA.profession).toBe('Product Designer');
     expect(sVideoA.sessionMode).toBe('video');
   });
+
+  it('delivers 45+ trickle ICE candidate frames in a burst without dropping candidates or triggering 1008 flood disconnect', () => {
+    const engine = new OlogleEngine();
+    const sentA: any[] = [];
+    const sentB: any[] = [];
+    let closedA = false;
+
+    const sockA = {
+      readyState: 1,
+      send: (str: string) => sentA.push(JSON.parse(str)),
+      close: () => {
+        closedA = true;
+      },
+      removeAllListeners: () => {},
+    };
+    const sockB = {
+      readyState: 1,
+      send: (str: string) => sentB.push(JSON.parse(str)),
+      close: () => {},
+      removeAllListeners: () => {},
+    };
+
+    const sA = engine.registerSession(sockA as any, undefined, '10.0.0.21', 'vis-burst-a');
+    const sB = engine.registerSession(sockB as any, undefined, '10.0.0.22', 'vis-burst-b');
+
+    engine.processMessage(
+      sA.sessionId,
+      JSON.stringify({
+        type: 'START_MATCHING',
+        profession: 'Software Engineer',
+        interests: ['Technology', 'Ideas', 'Networking'],
+        sessionMode: 'video',
+      })
+    );
+    engine.processMessage(
+      sB.sessionId,
+      JSON.stringify({
+        type: 'START_MATCHING',
+        profession: 'Software Engineer',
+        interests: ['Technology', 'Ideas', 'Networking'],
+        sessionMode: 'video',
+      })
+    );
+
+    const matchA = sentA.find((m) => m.type === 'MATCH_FOUND');
+    expect(matchA).toBeDefined();
+
+    // Send 1 offer + 45 trickle ICE candidates in a single burst (<50ms)
+    engine.processMessage(
+      sA.sessionId,
+      JSON.stringify({
+        type: 'WEBRTC_SIGNAL',
+        roomId: matchA.roomId,
+        signal: { type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' },
+      })
+    );
+    for (let i = 0; i < 45; i++) {
+      engine.processMessage(
+        sA.sessionId,
+        JSON.stringify({
+          type: 'WEBRTC_SIGNAL',
+          roomId: matchA.roomId,
+          signal: {
+            type: 'candidate',
+            candidate: {
+              candidate: `candidate:${i} 1 UDP 2122260223 192.168.1.${i % 250} ${50000 + i} typ host`,
+              sdpMid: '0',
+              sdpMLineIndex: 0,
+            },
+          },
+        })
+      );
+    }
+
+    expect(closedA).toBe(false);
+    expect(sentA.some((m) => m.type === 'WARNING')).toBe(false);
+    const relayedSignals = sentB.filter((m) => m.type === 'WEBRTC_SIGNAL');
+    expect(relayedSignals).toHaveLength(46);
+  });
 });
