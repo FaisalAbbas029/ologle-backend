@@ -720,6 +720,33 @@ export class DistributedStateManager {
     }
   }
 
+  /**
+   * Stores an anonymized, ephemeral WebRTC diagnostic event in Redis (10-minute TTL, capped at 50 entries).
+   * Never stores SDP, credentials, IPs, or personal data.
+   */
+  public async recordDiagnosticEvent(event: Record<string, unknown>): Promise<void> {
+    if (!this.isConnected && !(await this.isReadyOrReconnect())) return;
+    if (!this.pubClient) return;
+    try {
+      const key = 'ologle:webrtc_diagnostics';
+      await this.pubClient.lpush(key, JSON.stringify(event));
+      await this.pubClient.ltrim(key, 0, 49);
+      await this.pubClient.expire(key, 600);
+    } catch {}
+  }
+
+  public async getDiagnosticEvents(limit: number = 30): Promise<Record<string, unknown>[]> {
+    if (!this.isConnected && !(await this.isReadyOrReconnect())) return [];
+    if (!this.pubClient) return [];
+    try {
+      const items = await this.pubClient.lrange('ologle:webrtc_diagnostics', 0, Math.max(0, limit - 1));
+      if (!Array.isArray(items)) return [];
+      return items.map((raw) => JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  }
+
   public async close(): Promise<void> {
     this.subscriptions.clear();
     try {

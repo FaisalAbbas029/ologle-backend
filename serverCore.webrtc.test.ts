@@ -50,7 +50,11 @@ describe('WebRTC signaling relay', () => {
       roomId: match?.roomId,
       signal,
     }));
-    expect(parseMessages(socketB.messages).at(-1)).toEqual({ type: 'WEBRTC_SIGNAL', signal });
+    expect(parseMessages(socketB.messages).at(-1)).toEqual({
+      type: 'WEBRTC_SIGNAL',
+      roomId: match?.roomId,
+      signal,
+    });
 
     engine.destroySession(sessionA.sessionId);
     engine.destroySession(sessionB.sessionId);

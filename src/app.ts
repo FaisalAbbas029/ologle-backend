@@ -222,6 +222,46 @@ export function createOlogleApp(): Express {
     }
   });
 
+  // Production-Safe WebRTC Diagnostics Endpoint (Zero credentials, zero SDP, zero personal data)
+  app.get('/api/webrtc-diagnostics', async (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      let iceStatus: { relayAvailable: boolean; turnUrlCount: number; configError: string | null } = {
+        relayAvailable: false,
+        turnUrlCount: 0,
+        configError: null,
+      };
+      try {
+        const cfg = createIceServerConfig();
+        const turnEntries = cfg.iceServers.filter((s) =>
+          (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(String(u)))
+        );
+        const turnUrls = turnEntries.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+        iceStatus = {
+          relayAvailable: cfg.relayAvailable,
+          turnUrlCount: turnUrls.length,
+          configError: null,
+        };
+      } catch (e: any) {
+        iceStatus.configError = e?.message || 'Invalid TURN configuration';
+      }
+
+      const events = distributedState.isDistributed()
+        ? await distributedState.getDiagnosticEvents(30)
+        : [];
+
+      res.json({
+        timestamp: Date.now(),
+        iceStatus,
+        activeSessions: ologleEngine.getActiveSessionsCount(),
+        queuedUsers: ologleEngine.getQueuedUsersCount(),
+        recentEvents: events,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'Diagnostics temporarily unavailable' });
+    }
+  });
+
   // API: Icebreaker / Topic Suggestions
   app.post('/api/suggest-icebreaker', async (req, res) => {
     try {

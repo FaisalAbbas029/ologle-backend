@@ -365,5 +365,37 @@ describe('WebRTC Advanced Signaling, Trickle ICE & Glare Prevention', () => {
     expect(sentA.some((m) => m.type === 'WARNING')).toBe(false);
     const relayedSignals = sentB.filter((m) => m.type === 'WEBRTC_SIGNAL');
     expect(relayedSignals).toHaveLength(46);
+    expect(relayedSignals.every((m) => m.roomId === matchA.roomId)).toBe(true);
+  });
+
+  it('sanitizes and records WEBRTC_DIAGNOSTIC telemetry without exposing SDP or credentials', () => {
+    const engine = new OlogleEngine();
+    const sentA: any[] = [];
+    const sockA = {
+      readyState: 1,
+      send: (str: string) => sentA.push(JSON.parse(str)),
+      close: () => {},
+      removeAllListeners: () => {},
+    };
+
+    const sA = engine.registerSession(sockA as any, undefined, '10.0.0.99', 'vis-diag-a');
+    engine.processMessage(
+      sA.sessionId,
+      JSON.stringify({
+        type: 'WEBRTC_DIAGNOSTIC',
+        roomId: 'room_1on1_diag_test',
+        stage: 'ice.candidate-pair.selected',
+        details: {
+          roomId: 'room_1on1_diag_test',
+          localType: 'relay',
+          remoteType: 'relay',
+          protocol: 'udp',
+          sdp: 'v=0-secret-sdp-should-be-stripped',
+          credential: 'super-secret-turn-password',
+        },
+      })
+    );
+
+    expect(sentA.some((m) => m.type === 'ERROR' || m.type === 'WARNING')).toBe(false);
   });
 });

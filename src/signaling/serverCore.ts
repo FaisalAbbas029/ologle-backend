@@ -149,6 +149,7 @@ export type ClientMessage =
   | { type: 'BLOCK_USER' }
   | { type: 'block_partner'; blockerId: string; blockedId: string; reason: string }
   | { type: 'WEBRTC_SIGNAL'; roomId?: string; signal: any }
+  | { type: 'WEBRTC_DIAGNOSTIC'; roomId?: string; stage: string; details?: Record<string, string | number | boolean | null> }
   | { type: 'VOICE_TRANSCRIPT'; text: string; language: string; isFinal: boolean; id?: string; timestamp?: number }
   | { type: 'PAD_UPDATE'; content: string; language?: string }
   | { type: 'TYPING_INDICATOR'; isTyping: boolean }
@@ -211,7 +212,7 @@ export type ServerMessage =
   | { type: 'PARTNER_RECONNECTED'; roomId: string }
   | { type: 'PARTNER_LEFT'; reason: 'skipped' | 'ended' | 'disconnected' | 'reported' | 'blocked' }
   | { type: 'PONG'; timestamp: number }
-  | { type: 'WEBRTC_SIGNAL'; signal: any }
+  | { type: 'WEBRTC_SIGNAL'; roomId?: string; signal: any }
   | { type: 'VOICE_TRANSCRIPT'; id: string; text: string; language: string; isFinal: boolean; senderSessionId: string; timestamp: number }
   | { type: 'RECEIVE_1ON1_MESSAGE'; id: string; text: string; sender: 'self' | 'peer'; timestamp: number }
   | { type: 'PAD_UPDATE'; content: string; language: string; senderSessionId: string }
@@ -1056,7 +1057,7 @@ export class OlogleEngine {
     // - Non-signaling frames (chat/typing/actions): max 25 frames per 5 seconds
     // - WebRTC signaling frames (SDP & trickle ICE across multi-interface/multi-STUN/TURN devices): max 150 frames per 5 seconds
     const FRAME_RATE_WINDOW_MS = 5000;
-    if (msg.type === 'WEBRTC_SIGNAL') {
+    if (msg.type === 'WEBRTC_SIGNAL' || msg.type === 'WEBRTC_DIAGNOSTIC') {
       const MAX_SIGNAL_FRAMES_IN_WINDOW = 150;
       session.incomingSignalTimestamps = (session.incomingSignalTimestamps || []).filter(
         (t) => now - t < FRAME_RATE_WINDOW_MS
@@ -1227,6 +1228,10 @@ export class OlogleEngine {
 
       case 'WEBRTC_SIGNAL':
         this.handleWebRTCSignal(session, msg.roomId, msg.signal);
+        break;
+
+      case 'WEBRTC_DIAGNOSTIC':
+        this.handleWebRTCDiagnostic(session, msg.roomId, msg.stage, msg.details);
         break;
 
       case 'VOICE_TRANSCRIPT':
@@ -1560,6 +1565,14 @@ export class OlogleEngine {
 
       for (const { candidate, candidateQueued, scoreResult } of scoredCandidates) {
         if (session.currentMode !== 'matching') return false;
+
+        // Break simultaneous mutual-claim races deterministically:
+        // If our own ticket was already advertised in Redis and a higher-ID peer session joined within the last 1.5s,
+        // yield during this immediate pass so the higher-ID peer claims us without both instances stealing each other's ticket.
+        const candidateAgeMs = candidate.timestamp ? now - candidate.timestamp : 99999;
+        if (selfTicketInRedis && candidateAgeMs < 1500 && session.sessionId < candidate.sessionId) {
+          continue;
+        }
 
         const claimed = await this.stateManager.claimQueueTicket(candidate.sessionId, mode);
         if (!claimed) continue;
@@ -2117,7 +2130,51 @@ export class OlogleEngine {
     console.log(
       `[OLOGLE WebRTC] Relay signal=${signal.type} room=${session.currentRoomId} from=${session.sessionId.slice(0, 10)}`
     );
-    this.sendToPartner(session.pairedSessionId, { type: 'WEBRTC_SIGNAL', signal });
+    this.sendToPartner(session.pairedSessionId, {
+      type: 'WEBRTC_SIGNAL',
+      roomId: session.currentRoomId,
+      signal,
+    });
+  }
+
+  private handleWebRTCDiagnostic(
+    session: EphemeralSession,
+    roomId: string | undefined,
+    stage: string,
+    details?: Record<string, string | number | boolean | null>
+  ): void {
+    if (!stage || typeof stage !== 'string') return;
+    const safeStage = stage.slice(0, 64);
+    const safeRoom = (roomId || session.currentRoomId || 'none').slice(0, 64);
+
+    // Strictly sanitize diagnostic metadata: never allow SDP, credentials, passwords, or raw candidate IPs
+    const safeDetails: Record<string, string | number | boolean | null> = {};
+    if (details && typeof details === 'object') {
+      const forbiddenKeys = /sdp|credential|password|secret|token|ip|address|text|message/i;
+      for (const [k, v] of Object.entries(details)) {
+        if (forbiddenKeys.test(k)) continue;
+        if (typeof v === 'string') {
+          safeDetails[k.slice(0, 40)] = v.slice(0, 120);
+        } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+          safeDetails[k.slice(0, 40)] = v;
+        }
+      }
+    }
+
+    const event = {
+      timestamp: Date.now(),
+      sessionHash: session.sessionId.slice(0, 10),
+      partnerHash: session.pairedSessionId ? session.pairedSessionId.slice(0, 10) : null,
+      roomId: safeRoom,
+      role: session.isInitiator === true ? 'initiator' : session.isInitiator === false ? 'responder' : 'unknown',
+      stage: safeStage,
+      ...safeDetails,
+    };
+
+    console.info('[OLOGLE WebRTC Diag]', JSON.stringify(event));
+    if (this.stateManager.isDistributed()) {
+      void this.stateManager.recordDiagnosticEvent(event);
+    }
   }
 
   private handleVoiceTranscript(
