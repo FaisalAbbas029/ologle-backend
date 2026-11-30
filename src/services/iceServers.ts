@@ -45,7 +45,15 @@ export function createIceServerConfig(
   env: NodeJS.ProcessEnv = process.env,
   nowMs = Date.now()
 ): IceServerConfig {
-  const rawTurnUrls = (env.TURN_URLS || env.METERED_URLS || env.COTURN_URLS || '')
+  const rawTurnUrls = (
+    env.TURN_URLS ||
+    env.TURN_URL ||
+    env.METERED_URLS ||
+    env.METERED_TURN_URLS ||
+    env.COTURN_URLS ||
+    env.VITE_TURN_URLS ||
+    ''
+  )
     .split(',')
     .map((url) => url.trim())
     .filter(Boolean);
@@ -53,12 +61,27 @@ export function createIceServerConfig(
   const sharedSecret = (
     env.TURN_SHARED_SECRET ||
     env.COTURN_SHARED_SECRET ||
+    env.COTURN_STATIC_AUTH_SECRET ||
     env.TURN_SECRET ||
     env.METERED_SECRET_KEY
   )?.trim();
 
-  const staticUsername = (env.TURN_USERNAME || env.TURN_USER)?.trim();
-  const staticCredential = (env.TURN_CREDENTIAL || env.TURN_PASSWORD || env.TURN_PASS)?.trim();
+  const staticUsername = (
+    env.TURN_USERNAME ||
+    env.TURN_USER ||
+    env.METERED_TURN_USERNAME ||
+    env.METERED_USERNAME ||
+    env.VITE_TURN_USERNAME
+  )?.trim();
+  const staticCredential = (
+    env.TURN_CREDENTIAL ||
+    env.TURN_PASSWORD ||
+    env.TURN_PASS ||
+    env.METERED_TURN_PASSWORD ||
+    env.METERED_TURN_CREDENTIAL ||
+    env.METERED_PASSWORD ||
+    env.VITE_TURN_CREDENTIAL
+  )?.trim();
 
   // If neither TURN URLs nor credentials provided, fallback to STUN
   if (rawTurnUrls.length === 0 && !sharedSecret && !staticUsername && !staticCredential) {

@@ -239,17 +239,26 @@ export function createOlogleApp(): Express {
       );
       const relayVerifiedByClient = Boolean(relayGatheredEvent);
 
+      const detectedTurnEnvKeys = Object.keys(process.env).filter(
+        (k) => /^(TURN|METERED|COTURN|ICE)/i.test(k) && Boolean(process.env[k]?.trim())
+      );
+      const vercelEnv = process.env.VERCEL_ENV || process.env.NODE_ENV || 'unknown';
+
       let iceStatus: {
         turnConfigDetected: boolean;
         relayAvailable: boolean;
         relayVerifiedByClient: boolean;
         turnUrlCount: number;
+        detectedTurnEnvKeys?: string[];
+        vercelEnv?: string;
         configError: string | null;
       } = {
         turnConfigDetected: false,
         relayAvailable: false,
         relayVerifiedByClient,
         turnUrlCount: 0,
+        detectedTurnEnvKeys,
+        vercelEnv,
         configError: null,
       };
       try {
@@ -263,6 +272,8 @@ export function createOlogleApp(): Express {
           relayAvailable: cfg.relayAvailable,
           relayVerifiedByClient,
           turnUrlCount: turnUrls.length,
+          detectedTurnEnvKeys,
+          vercelEnv,
           configError: null,
         };
       } catch (e: any) {
