@@ -242,7 +242,19 @@ export function createOlogleApp(): Express {
       const detectedTurnEnvKeys = Object.keys(process.env).filter(
         (k) => /^(TURN|METERED|COTURN|ICE)/i.test(k) && Boolean(process.env[k]?.trim())
       );
-      const vercelEnv = process.env.VERCEL_ENV || process.env.NODE_ENV || 'unknown';
+      const customEnvKeys = Object.keys(process.env)
+        .filter(
+          (k) =>
+            !/^(AWS_|LAMBDA_|NODE_|PATH$|HOME$|LANG$|TZ$|LD_|SHLVL$|PWD$|_$| npm_|VERCEL)/i.test(k)
+        )
+        .sort();
+      const vercelMeta = {
+        env: process.env.VERCEL_ENV || process.env.NODE_ENV || 'unknown',
+        projectName: process.env.VERCEL_PROJECT_PRODUCTION_URL || null,
+        url: process.env.VERCEL_URL || null,
+        projectId: process.env.VERCEL_PROJECT_ID || null,
+        gitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA ? process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 7) : null,
+      };
 
       let iceStatus: {
         turnConfigDetected: boolean;
@@ -250,6 +262,8 @@ export function createOlogleApp(): Express {
         relayVerifiedByClient: boolean;
         turnUrlCount: number;
         detectedTurnEnvKeys?: string[];
+        customEnvKeys?: string[];
+        vercelMeta?: typeof vercelMeta;
         vercelEnv?: string;
         configError: string | null;
       } = {
@@ -258,7 +272,9 @@ export function createOlogleApp(): Express {
         relayVerifiedByClient,
         turnUrlCount: 0,
         detectedTurnEnvKeys,
-        vercelEnv,
+        customEnvKeys,
+        vercelMeta,
+        vercelEnv: vercelMeta.env,
         configError: null,
       };
       try {
@@ -273,7 +289,9 @@ export function createOlogleApp(): Express {
           relayVerifiedByClient,
           turnUrlCount: turnUrls.length,
           detectedTurnEnvKeys,
-          vercelEnv,
+          customEnvKeys,
+          vercelMeta,
+          vercelEnv: vercelMeta.env,
           configError: null,
         };
       } catch (e: any) {
