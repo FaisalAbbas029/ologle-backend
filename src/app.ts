@@ -240,31 +240,15 @@ export function createOlogleApp(): Express {
       const relayVerifiedByClient = Boolean(relayGatheredEvent);
 
       const detectedTurnEnvKeys = Object.keys(process.env).filter(
-        (k) => /^(TURN|METERED|COTURN|ICE)/i.test(k) && Boolean(process.env[k]?.trim())
+        (k) => /^TURN/i.test(k) && Boolean(process.env[k]?.trim())
       );
-      const customEnvKeys = Object.keys(process.env)
-        .filter(
-          (k) =>
-            !/^(AWS_|LAMBDA_|NODE_|PATH$|HOME$|LANG$|TZ$|LD_|SHLVL$|PWD$|_$| npm_|VERCEL)/i.test(k)
-        )
-        .sort();
-      const vercelMeta = {
-        env: process.env.VERCEL_ENV || process.env.NODE_ENV || 'unknown',
-        projectName: process.env.VERCEL_PROJECT_PRODUCTION_URL || null,
-        url: process.env.VERCEL_URL || null,
-        projectId: process.env.VERCEL_PROJECT_ID || null,
-        gitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA ? process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 7) : null,
-      };
 
       let iceStatus: {
         turnConfigDetected: boolean;
         relayAvailable: boolean;
         relayVerifiedByClient: boolean;
         turnUrlCount: number;
-        detectedTurnEnvKeys?: string[];
-        customEnvKeys?: string[];
-        vercelMeta?: typeof vercelMeta;
-        vercelEnv?: string;
+        detectedTurnEnvKeys: string[];
         configError: string | null;
       } = {
         turnConfigDetected: false,
@@ -272,9 +256,6 @@ export function createOlogleApp(): Express {
         relayVerifiedByClient,
         turnUrlCount: 0,
         detectedTurnEnvKeys,
-        customEnvKeys,
-        vercelMeta,
-        vercelEnv: vercelMeta.env,
         configError: null,
       };
       try {
@@ -289,9 +270,6 @@ export function createOlogleApp(): Express {
           relayVerifiedByClient,
           turnUrlCount: turnUrls.length,
           detectedTurnEnvKeys,
-          customEnvKeys,
-          vercelMeta,
-          vercelEnv: vercelMeta.env,
           configError: null,
         };
       } catch (e: any) {
