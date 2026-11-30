@@ -12,31 +12,33 @@ const STUN_URLS = [
 export interface IceServerConfig {
   iceServers: RTCIceServer[];
   relayAvailable: boolean;
+  turnConfigDetected?: boolean;
+  relayVerifiedByClient?: boolean;
   expiresAt: number | null;
 }
 
 /**
  * Expands a list of raw TURN URLs to include both UDP and TCP transport variants
- * if no transport is explicitly specified in the query parameters.
+ * if no transport is explicitly specified in the query parameters, and deduplicates them.
  */
 function expandTurnTransports(rawUrls: string[]): string[] {
-  const result: string[] = [];
+  const result = new Set<string>();
   for (const raw of rawUrls) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
     if (trimmed.includes('?transport=')) {
-      result.push(trimmed);
+      result.add(trimmed);
     } else if (/^turns:/i.test(trimmed)) {
       const separator = trimmed.includes('?') ? '&' : '?';
-      result.push(`${trimmed}${separator}transport=tcp`);
+      result.add(`${trimmed}${separator}transport=tcp`);
     } else {
       // Add both UDP and TCP transports for maximum NAT traversal
       const separator = trimmed.includes('?') ? '&' : '?';
-      result.push(`${trimmed}${separator}transport=udp`);
-      result.push(`${trimmed}${separator}transport=tcp`);
+      result.add(`${trimmed}${separator}transport=udp`);
+      result.add(`${trimmed}${separator}transport=tcp`);
     }
   }
-  return result;
+  return Array.from(result);
 }
 
 export function createIceServerConfig(
@@ -59,10 +61,12 @@ export function createIceServerConfig(
   const staticCredential = (env.TURN_CREDENTIAL || env.TURN_PASSWORD || env.TURN_PASS)?.trim();
 
   // If neither TURN URLs nor credentials provided, fallback to STUN
-  if (rawTurnUrls.length === 0 && !sharedSecret && !staticUsername) {
+  if (rawTurnUrls.length === 0 && !sharedSecret && !staticUsername && !staticCredential) {
     return {
       iceServers: [{ urls: STUN_URLS }],
       relayAvailable: false,
+      turnConfigDetected: false,
+      relayVerifiedByClient: false,
       expiresAt: null,
     };
   }
@@ -70,6 +74,15 @@ export function createIceServerConfig(
   // If a shared secret is provided without TURN URLs
   if (sharedSecret && rawTurnUrls.length === 0) {
     throw new Error('TURN_URLS and TURN_SHARED_SECRET must both be configured.');
+  }
+
+  // If static username is set without credential (or vice versa)
+  if ((staticUsername && !staticCredential) || (!staticUsername && staticCredential)) {
+    throw new Error('Both TURN_USERNAME and TURN_CREDENTIAL must be configured together.');
+  }
+
+  if (staticUsername && staticCredential && rawTurnUrls.length === 0) {
+    throw new Error('TURN_URLS must be configured when TURN_USERNAME/TURN_CREDENTIAL are set.');
   }
 
   // Validate that all URLs use turn: or turns: scheme
@@ -83,15 +96,14 @@ export function createIceServerConfig(
   // Prioritized so managed TURN credentials (TURN_USERNAME + TURN_CREDENTIAL) are never
   // overridden if a REST API key is also present in the environment.
   if (staticUsername && staticCredential) {
-    if (rawTurnUrls.length === 0) {
-      throw new Error('TURN_URLS must be configured when TURN_USERNAME/TURN_CREDENTIAL are set.');
-    }
     return {
       iceServers: [
         { urls: STUN_URLS },
         { urls: expandedUrls, username: staticUsername, credential: staticCredential },
       ],
       relayAvailable: true,
+      turnConfigDetected: true,
+      relayVerifiedByClient: false,
       expiresAt: null,
     };
   }
@@ -99,8 +111,10 @@ export function createIceServerConfig(
   // Strategy 2: Ephemeral HMAC-SHA1 credentials via shared secret (Coturn REST API spec)
   if (sharedSecret) {
     const ttlSeconds = Number(env.TURN_CREDENTIAL_TTL_SECONDS || 600);
-    const validTtl = Number.isInteger(ttlSeconds) && ttlSeconds >= 60 && ttlSeconds <= 86400 ? ttlSeconds : 600;
-    const expiresAt = Math.floor(nowMs / 1000) + validTtl;
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 86400) {
+      throw new Error('TURN_CREDENTIAL_TTL_SECONDS must be an integer from 60 to 86400.');
+    }
+    const expiresAt = Math.floor(nowMs / 1000) + ttlSeconds;
     const username = `${expiresAt}:${crypto.randomBytes(12).toString('hex')}`;
     const credential = crypto.createHmac('sha1', sharedSecret).update(username).digest('base64');
 
@@ -110,18 +124,12 @@ export function createIceServerConfig(
         { urls: expandedUrls, username, credential },
       ],
       relayAvailable: true,
+      turnConfigDetected: true,
+      relayVerifiedByClient: false,
       expiresAt,
     };
   }
 
-  // If TURN URLs provided without credentials, return STUN + public/unauthenticated TURN
-  return {
-    iceServers: [
-      { urls: STUN_URLS },
-      { urls: expandedUrls },
-    ],
-    relayAvailable: true,
-    expiresAt: null,
-  };
+  throw new Error('TURN_URLS and TURN_SHARED_SECRET (or TURN_USERNAME and TURN_CREDENTIAL) must both be configured.');
 }
 

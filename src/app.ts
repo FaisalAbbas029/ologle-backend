@@ -226,8 +226,29 @@ export function createOlogleApp(): Express {
   app.get('/api/webrtc-diagnostics', async (_req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      let iceStatus: { relayAvailable: boolean; turnUrlCount: number; configError: string | null } = {
+      const events = distributedState.isDistributed()
+        ? await distributedState.getDiagnosticEvents(30)
+        : [];
+
+      const relayGatheredEvent = events.find(
+        (ev) =>
+          ev &&
+          (ev.stage === 'ice.relay.gathered' ||
+            (ev.stage === 'ice.candidate-pair.selected' &&
+              (ev.localType === 'relay' || ev.remoteType === 'relay')))
+      );
+      const relayVerifiedByClient = Boolean(relayGatheredEvent);
+
+      let iceStatus: {
+        turnConfigDetected: boolean;
+        relayAvailable: boolean;
+        relayVerifiedByClient: boolean;
+        turnUrlCount: number;
+        configError: string | null;
+      } = {
+        turnConfigDetected: false,
         relayAvailable: false,
+        relayVerifiedByClient,
         turnUrlCount: 0,
         configError: null,
       };
@@ -238,17 +259,15 @@ export function createOlogleApp(): Express {
         );
         const turnUrls = turnEntries.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
         iceStatus = {
+          turnConfigDetected: Boolean(cfg.turnConfigDetected ?? cfg.relayAvailable),
           relayAvailable: cfg.relayAvailable,
+          relayVerifiedByClient,
           turnUrlCount: turnUrls.length,
           configError: null,
         };
       } catch (e: any) {
         iceStatus.configError = e?.message || 'Invalid TURN configuration';
       }
-
-      const events = distributedState.isDistributed()
-        ? await distributedState.getDiagnosticEvents(30)
-        : [];
 
       res.json({
         timestamp: Date.now(),

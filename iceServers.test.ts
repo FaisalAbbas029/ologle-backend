@@ -34,13 +34,20 @@ describe('ICE server configuration', () => {
     expect(JSON.stringify(config)).not.toContain(secret);
   });
 
-  it('rejects partial or malformed TURN configuration', () => {
-    expect(() => createIceServerConfig({ TURN_SHARED_SECRET: 'secret' }))
+  it('rejects partial or malformed TURN configuration without exposing credentials in error messages', () => {
+    expect(() => createIceServerConfig({ TURN_SHARED_SECRET: 'secret-value-xyz' }))
       .toThrow('TURN_URLS and TURN_SHARED_SECRET must both be configured.');
     expect(() => createIceServerConfig({
       TURN_URLS: 'https://not-a-turn-server.example',
-      TURN_SHARED_SECRET: 'secret',
+      TURN_SHARED_SECRET: 'secret-value-xyz',
     })).toThrow('TURN_URLS must contain only valid turn: or turns: URLs.');
+    expect(() => createIceServerConfig({
+      TURN_URLS: 'turn:global.relay.metered.ca:80',
+      TURN_USERNAME: 'only-username',
+    })).toThrow('Both TURN_USERNAME and TURN_CREDENTIAL must be configured together.');
+    expect(() => createIceServerConfig({
+      TURN_URLS: 'turn:global.relay.metered.ca:80',
+    })).toThrow('TURN_URLS and TURN_SHARED_SECRET (or TURN_USERNAME and TURN_CREDENTIAL) must both be configured.');
   });
 
   it('supports Metered.ca Global TURN static credentials with full UDP, TCP, and TLS (turns:443) transport expansion', () => {
@@ -51,6 +58,8 @@ describe('ICE server configuration', () => {
     });
 
     expect(config.relayAvailable).toBe(true);
+    expect(config.turnConfigDetected).toBe(true);
+    expect(config.relayVerifiedByClient).toBe(false);
     expect(config.expiresAt).toBeNull();
     expect(config.iceServers[1]).toEqual({
       urls: [
@@ -74,6 +83,8 @@ describe('ICE server configuration', () => {
     });
 
     expect(config.relayAvailable).toBe(true);
+    expect(config.turnConfigDetected).toBe(true);
+    expect(config.relayVerifiedByClient).toBe(false);
     expect(config.expiresAt).toBeNull();
     expect(config.iceServers[1].username).toBe('explicit-static-user');
     expect(config.iceServers[1].credential).toBe('explicit-static-pass');
