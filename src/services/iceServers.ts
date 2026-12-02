@@ -1,12 +1,9 @@
 import crypto from 'crypto';
 
 const STUN_URLS = [
-  'stun:stun.cloudflare.com:3478',
   'stun:stun.l.google.com:19302',
   'stun:stun1.l.google.com:19302',
-  'stun:stun2.l.google.com:19302',
-  'stun:stun3.l.google.com:19302',
-  'stun:stun.services.mozilla.com',
+  'stun:stun.cloudflare.com:3478',
 ];
 
 export interface IceServerConfig {

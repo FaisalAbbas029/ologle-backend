@@ -4,12 +4,16 @@ import { describe, expect, it } from 'vitest';
 import { createIceServerConfig } from './src/services/iceServers.js';
 
 describe('ICE server configuration', () => {
-  it('returns STUN servers and reports when TURN is not configured', () => {
+  it('returns exactly 3 verified STUN servers and reports when TURN is not configured', () => {
     const config = createIceServerConfig({}, 1_700_000_000_000);
 
     expect(config.relayAvailable).toBe(false);
     expect(config.expiresAt).toBeNull();
-    expect(config.iceServers[0].urls).toContain('stun:stun.l.google.com:19302');
+    expect(config.iceServers[0].urls).toEqual([
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
+    ]);
   });
 
   it('generates short-lived TURN REST credentials without exposing the shared secret', () => {
